@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import dataclasses
 import re
 from pathlib import Path
+from typing import Any
 
 import httpx
 from markdownify import markdownify as md
@@ -18,6 +20,13 @@ from newgov.models import (
 )
 
 DEFAULT_BASE_URL = "https://api-east.viewpointcloud.com/v2/newtonma"
+
+
+def _norm(val: Any) -> Any:
+    """Normalize whitespace in string values. Pass through non-strings."""
+    if isinstance(val, str):
+        return re.sub(r"\s+", " ", val).strip()
+    return val
 
 
 def _html_to_md(html: str | None) -> str:
@@ -257,6 +266,62 @@ class NewGovClient:
                 for chunk in stream.iter_bytes():
                     f.write(chunk)
         return dest_path
+
+    # --- Comprehensive ---
+
+    def comprehensive(self, record_id: int) -> dict[str, Any]:
+        """Fetch everything for a record: metadata, documents with extracted
+        fields, and attachments with fresh download URLs.
+
+        Returns a plain dict suitable for JSON serialization.
+        """
+        from newgov.extract import extract_doc_fields
+
+        rec = self.record(record_id)
+
+        # Record metadata without raw, with normalized spaces
+        rec_dict = {
+            k: _norm(v) for k, v in dataclasses.asdict(rec).items() if k != "raw"
+        }
+
+        # Documents with extracted fields
+        doc_list = []
+        for d in self.documents(record_id):
+            fields = extract_doc_fields(d.html)
+            doc_list.append({
+                "doc_id": d.doc_id,
+                "doc_title": _norm(d.doc_title),
+                "date_issued": d.date_issued,
+                "expires": d.expires,
+                "doc_type": d.doc_type,
+                "fields": {k: _norm(v) for k, v in fields.items()},
+            })
+
+        # Attachments — only those with files, with fresh download URLs
+        att_list = []
+        for a in self.attachments(record_id):
+            if not a.file_ids:
+                continue
+            files = []
+            for fid in a.file_ids:
+                info = self.file_info(fid)
+                files.append({
+                    "file_id": fid,
+                    "file_name": _norm(info.file_name),
+                    "file_date": info.file_date,
+                    "download_url": self._get_fresh_url(info),
+                })
+            att_list.append({
+                "name": _norm(a.name),
+                "required": a.required,
+                "files": files,
+            })
+
+        return {
+            "record": rec_dict,
+            "documents": doc_list,
+            "attachments": att_list,
+        }
 
     # --- Private helpers ---
 
