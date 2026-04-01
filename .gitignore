@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+.venv/
+*.egg-info/
+dist/
+build/
+.ruff_cache/
+uv.lock
+BP-25-1_permit.md
+224 Melrose Street Site Plan 1-14-2026.pdf
