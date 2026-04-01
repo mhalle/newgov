@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from datetime import datetime
 
 from bs4 import BeautifulSoup, NavigableString
 from markdownify import markdownify as md
@@ -209,6 +210,30 @@ def _normalize_key(key: str) -> str:
     return k
 
 
+_DATE_KEYS = {
+    "date", "date_issued", "date_reviewed", "date_paid",
+    "expiration_date", "abutter_notification_date",
+    "contractor_bond_expiration",
+}
+
+_DATE_FORMATS = [
+    "%B %d, %Y",       # "February 7, 2025"
+    "%b %d, %Y",       # "Feb 7, 2025"
+    "%m/%d/%Y",         # "02/07/2025"
+    "%m-%d-%Y",         # "02-07-2025"
+]
+
+
+def _try_parse_date(value: str) -> str:
+    """Try to parse a date string to ISO 8601. Returns original if unparseable."""
+    for fmt in _DATE_FORMATS:
+        try:
+            return datetime.strptime(value.strip(), fmt).strftime("%Y-%m-%d")
+        except ValueError:
+            continue
+    return value
+
+
 def _add(fields: dict[str, str], key: str, value: str) -> None:
     """Add a field, normalizing the key and skipping empties."""
     key = key.strip()
@@ -219,5 +244,7 @@ def _add(fields: dict[str, str], key: str, value: str) -> None:
     if value.endswith(":") and len(value) < 30:
         return
     key = _normalize_key(key)
+    if key in _DATE_KEYS:
+        value = _try_parse_date(value)
     if key not in fields:
         fields[key] = value
