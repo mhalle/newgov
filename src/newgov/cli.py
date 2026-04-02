@@ -10,6 +10,24 @@ from newgov.client import NewGovClient
 from newgov.enumerate import enumerate_records
 
 
+def _record_sort_key(rec) -> str:
+    """Sort key for records: newest first.
+
+    Extracts year from the record number (e.g. BP-25-1 -> 2025) since
+    migrated records have misleading date_created values. Falls back to
+    date_submitted, then sorts undated records last.
+    """
+    import re
+    # Try to extract 2-digit year from PREFIX-YY-SEQ pattern
+    m = re.match(r"[A-Z]+-(\d{2})-", rec.record_no)
+    if m:
+        yy = int(m.group(1))
+        year = 2000 + yy if yy < 100 else yy
+        return f"{year:04d}"
+    # No year in record number (e.g. PM-11984, PRE-2924) — undated/historical
+    return "0000"
+
+
 def _resolve_record_id(client: NewGovClient, arg: str) -> int:
     """Resolve a record ID or record number string to a numeric record ID."""
     if "-" in arg:
@@ -59,6 +77,12 @@ def _output_dict(ctx: click.Context, data) -> None:
 
 def _print_human(obj) -> None:
     """Print a dataclass in a simple human-readable format."""
+    from newgov.models import SearchResult
+
+    if isinstance(obj, SearchResult):
+        _print_search_result(obj)
+        return
+
     fields = dataclasses.fields(obj)
     for f in fields:
         val = getattr(obj, f.name)
@@ -71,6 +95,18 @@ def _print_human(obj) -> None:
             click.echo(f"  {f.name}: {', '.join(str(v) for v in val)}")
             continue
         click.echo(f"  {f.name}: {val}")
+    click.echo()
+
+
+def _print_search_result(r) -> None:
+    """Print a search result in a compact, readable format."""
+    # "Record SP-26-1" -> "SP-26-1"
+    label = r.result_text.replace("Record ", "") if r.result_text.startswith("Record ") else r.result_text
+    click.echo(f"  {label}  {r.secondary_text}  (id={r.entity_id})")
+    if r.matched_fields:
+        for mf in r.matched_fields:
+            if isinstance(mf, dict) and mf.get("value"):
+                click.echo(f"    {mf['formFieldName']}: {mf['value']}")
     click.echo()
 
 
@@ -89,21 +125,93 @@ def cli(ctx, fmt, base_url):
     ctx.obj["client"] = NewGovClient(**kwargs)
 
 
+def _filter_records(records, rec_type=None, year=None):
+    """Filter records by type prefix and/or year."""
+    import re
+    if rec_type:
+        rec_type = rec_type.upper()
+        records = [r for r in records if r.record_no.upper().startswith(rec_type + "-")]
+    if year is not None:
+        yy = str(year % 100)
+        records = [r for r in records if re.match(rf"[A-Z]+-{yy}-", r.record_no)]
+    return records
+
+
 @cli.command()
 @click.argument("query")
-@click.option("--location", is_flag=True, help="Search by address/location instead of keyword")
+@click.option("--location", is_flag=True, help="Search by address — returns all records at the best match")
+@click.option("--full", is_flag=True, help="Include documents, fields, and attachments (location search only)")
+@click.option("--limit", "-n", type=int, default=None, help="Maximum number of results")
+@click.option("--type", "-t", "rec_type", help="Filter by record type prefix (e.g. SP, BP)")
+@click.option("--year", "-y", type=int, help="Filter by year (2-digit or 4-digit)")
 @click.pass_context
-def search(ctx, query, location):
-    """Search for records by keyword or location."""
+def search(ctx, query, location, full, limit, rec_type, year):
+    """Search for records by keyword or location.
+
+    \b
+    With --location, finds the best matching address and lists all
+    records at that location (no 10-result cap).
+
+    \b
+    Examples:
+      newgov search "riverside"                      # keyword search
+      newgov search --location "57 elm rd"            # all records at address
+      newgov search --location "elm" -t BP            # building permits on Elm
+      newgov search --location "57 elm rd" -y 2025    # 2025 records only
+    """
     client: NewGovClient = ctx.obj["client"]
     if location:
-        results = client.search_location(query)
+        locations = client.search_location(query)
+        if not locations:
+            click.echo("No location found.", err=True)
+            sys.exit(1)
+        if limit:
+            locations = locations[:limit]
+        all_results = []
+        for loc_result in locations:
+            loc_info = client.location(loc_result.entity_id)
+            records = client.records_at_location(loc_result.entity_id)
+            records = _filter_records(records, rec_type, year)
+            records.sort(key=_record_sort_key, reverse=True)
+            all_results.append({"location": loc_info, "records": records})
+        # Drop locations with no matching records after filtering
+        all_results = [e for e in all_results if e["records"]]
+        fmt = ctx.obj.get("format")
+        if full:
+            for entry in all_results:
+                for rec in entry["records"]:
+                    _output_dict(ctx, client.comprehensive(rec.record_id))
+        elif fmt:
+            data = []
+            for entry in all_results:
+                loc = entry["location"]
+                loc_dict = {k: v for k, v in dataclasses.asdict(loc).items()}
+                loc_dict["records"] = [
+                    {k: v for k, v in dataclasses.asdict(r).items() if k != "raw"}
+                    for r in entry["records"]
+                ]
+                data.append(loc_dict)
+            _output_dict(ctx, data)
+        else:
+            for entry in all_results:
+                loc = entry["location"]
+                records = entry["records"]
+                click.echo(f"{loc.full_address}  (MBL {loc.mbl}, {loc.zoning}, {len(records)} records)")
+                if loc.owner_name:
+                    click.echo(f"  Owner: {loc.owner_name}")
+                if loc.notes:
+                    click.echo(f"  Notes: {loc.notes}")
+                for rec in records:
+                    click.echo(f"  {rec.record_no}  {rec.record_type_name}")
+                click.echo()
     else:
         results = client.search(query)
-    if not results:
-        click.echo("No results found.", err=True)
-        sys.exit(1)
-    _output(ctx, results)
+        if not results:
+            click.echo("No results found.", err=True)
+            sys.exit(1)
+        if limit:
+            results = results[:limit]
+        _output(ctx, results)
 
 
 def _download_record(client: NewGovClient, record_id: int, base_dir: str) -> None:

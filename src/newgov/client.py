@@ -12,6 +12,7 @@ from newgov.models import (
     Attachment,
     Category,
     Document,
+    Location,
     LocationResult,
     Record,
     RecordType,
@@ -156,6 +157,69 @@ class NewGovClient:
             )
             for r in results
         ]
+
+    # --- Locations ---
+
+    def location(self, location_id: int) -> Location:
+        """Fetch full location detail including flags."""
+        resp = self._http.get(f"/locations/{location_id}")
+        resp.raise_for_status()
+        a = _jsonapi_single(resp)
+        # Fetch flags
+        flags = []
+        body = resp.json()
+        flag_refs = (
+            body.get("data", {})
+            .get("relationships", {})
+            .get("flags", {})
+            .get("data", [])
+        )
+        for ref in flag_refs:
+            try:
+                fr = self._http.get(f"/flags/{ref['id']}")
+                fr.raise_for_status()
+                fa = _jsonapi_single(fr)
+                flags.append(fa.get("flagText", ""))
+            except Exception:
+                pass
+        return Location(
+            location_id=a.get("locationID") or a.get("id", 0),
+            full_address=a.get("fullAddress", ""),
+            street_no=a.get("streetNo"),
+            street_name=a.get("streetName"),
+            city=a.get("city"),
+            state=a.get("state"),
+            postal_code=a.get("postalCode"),
+            latitude=a.get("latitude"),
+            longitude=a.get("longitude"),
+            mbl=a.get("mbl"),
+            zoning=a.get("zoning"),
+            lot_area=a.get("lotArea"),
+            year_built=a.get("yearBuilt"),
+            building_type=a.get("buildingType"),
+            owner_name=a.get("ownerName"),
+            book_page=a.get("bookPage"),
+            notes=_html_to_md(a.get("notes")),
+            gis_id=a.get("gisID"),
+            flags=flags,
+        )
+
+    def resolve_location(self, query: str) -> Location | None:
+        """Resolve an address, MBL, or location ID to a full Location.
+
+        Accepts: '124394' (location ID), '33024 0011A' (MBL), or '58 cherry st' (address).
+        """
+        # Try as numeric location ID
+        try:
+            lid = int(query)
+            return self.location(lid)
+        except (ValueError, Exception):
+            pass
+        # Search as location/MBL
+        results = self.search_location(query)
+        if results:
+            return self.location(results[0].entity_id)
+        return None
 
     # --- Records ---
 
@@ -361,6 +425,8 @@ class NewGovClient:
             date_created=a.get("dateCreated"),
             date_submitted=a.get("dateSubmitted"),
             last_updated_date=a.get("lastUpdatedDate"),
+            expiration_date=a.get("expirationDate"),
             status=a.get("status"),
+            location_id=a.get("locationID"),
             raw=a,
         )

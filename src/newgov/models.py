@@ -67,10 +67,36 @@ class Record:
     date_created: str | None = None
     date_submitted: str | None = None
     last_updated_date: str | None = None
+    expiration_date: str | None = None
     # Status
     status: int | None = None
+    # Location link
+    location_id: int | None = None
     # Escape hatch
     raw: dict = field(default_factory=dict, repr=False)
+
+
+@dataclass
+class Location:
+    location_id: int
+    full_address: str
+    street_no: str | None = None
+    street_name: str | None = None
+    city: str | None = None
+    state: str | None = None
+    postal_code: str | None = None
+    latitude: float | None = None
+    longitude: float | None = None
+    mbl: str | None = None
+    zoning: str | None = None
+    lot_area: str | None = None
+    year_built: int | None = None
+    building_type: str | None = None
+    owner_name: str | None = None
+    book_page: str | None = None
+    notes: str | None = None
+    gis_id: str | None = None
+    flags: list[str] = field(default_factory=list)
 
 
 @dataclass
